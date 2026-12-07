@@ -2,6 +2,13 @@
 
 Restart the PasarGuard node (`pg-node`) once a night at a random moment between **04:00 and 06:00 Tehran time**. systemd draws a new random moment every night, so your nodes don't all restart at once, and no two nodes keep restarting together.
 
+Each restart is what you would run by hand:
+
+```bash
+docker compose -f /opt/pg-node/docker-compose.yml down --remove-orphans
+docker compose -f /opt/pg-node/docker-compose.yml up -d
+```
+
 ## One-click install
 
 As root:
@@ -27,7 +34,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xmohammad1/pg-node-auto-rest
 The installer prints the schedule and the next run:
 
 ```
-installed /usr/local/bin/pg-node-auto-restart 1.0.0
+installed /usr/local/bin/pg-node-auto-restart 1.1.0
 containers: node
 schedule : random moment 04:00:00-05:59:00 Tehran
 next run : 2026-12-03 04:36:20 Tehran  (01:06:20 UTC)
@@ -64,7 +71,7 @@ This matters because the panel sends every user to a node each time it reconnect
 | Command | What it does |
 |---|---|
 | `pg-node-auto-restart status` | Shows the schedule, the next run in Tehran and UTC time, and the last runs. |
-| `pg-node-auto-restart run --dry-run` | Shows which containers would be restarted, without restarting them. |
+| `pg-node-auto-restart run --dry-run` | Checks each node's compose file and shows the `docker compose` commands it would run, without running them. |
 | `pg-node-auto-restart run` | Restarts now, the same way the timer does. |
 | `pg-node-auto-restart install [options]` | Installs or updates. Without options, the saved settings are kept. |
 | `pg-node-auto-restart uninstall` | Removes the timer, the service, the settings and the script. |
@@ -78,8 +85,8 @@ Install options:
 | `--to HH:MM` | `06:00` | Window end, Tehran time. The window may cross midnight, e.g. `--from 23:30 --to 01:30`. |
 | `--slot K/N` | none | This node is K of N, see [Random or slot](#random-or-slot) |
 | `--random` | | Drops a saved slot and goes back to a random moment in the whole window |
-| `--container NAME` | auto | Restart only this container; repeat for several. `--container auto` goes back to auto-detect. |
-| `--gap SEC` | `90` | Seconds between containers when one server runs several nodes |
+| `--container NAME` | auto | Restart only the node in this container; repeat for several. `--container auto` goes back to auto-detect. |
+| `--gap SEC` | `90` | Seconds between nodes when one server runs several |
 
 Settings are saved in `/etc/default/pg-node-auto-restart`. To change them, run `install` again with options rather than editing the file, since the timer is written by `install`.
 
@@ -87,11 +94,13 @@ Settings are saved in `/etc/default/pg-node-auto-restart`. To change them, run `
 
 - **systemd timer.** `OnCalendar=*-*-* 04:00:00 Asia/Tehran` plus `RandomizedDelaySec`, with `AccuracySec=1s` so the moment is not rounded to the minute. systemd draws a new delay for every run. `Persistent=false`, so a server that was off during the window does not restart pg-node right after boot. On systemd older than 235, which has no time zones in calendar specs, the same moment is written in the server's local time.
 - **Finds the node by its image.** Every running container whose image is `pasarguard/node` (any tag, including `dev`) is restarted, whatever it is called (`pg-node`, `node`, `pg-node2`...). Several nodes on one server are restarted one after another, `--gap` seconds apart.
+- **Recreates it with docker compose.** The compose file, project name and directory are read from the container's own compose labels, so `/opt/pg-node` and `/opt/pg-node2` each get their own file. The job runs `docker compose down --remove-orphans` and then `docker compose up -d` on that file. Because the container is created again, changes to `.env`, `docker-compose.yml` and a newly pulled image take effect, the same as with `pg-node restart`. `down` stops the whole compose project, so any other service in the same compose file is restarted too.
+- **Checks the compose file first.** Before `down`, it runs `docker compose config -q`. If the compose file or `.env` does not load, the node is left running and the run is marked failed, so a broken edit never takes a node down for the rest of the night. If `down` fails, `up -d` still runs. If `up -d` fails, it is tried once more after 10 seconds.
 - **Leaves stopped nodes alone.** A container that is not running is skipped, so a node you stopped on purpose stays stopped.
-- **Checks the result.** After `docker restart`, the container must still be up 20 seconds later without having restarted again. Otherwise the run is marked failed, and `status` and `systemctl status pg-node-auto-restart` show it.
-- **Logs to the journal** with Tehran time: `journalctl -u pg-node-auto-restart`.
+- **Checks the result.** After `up -d`, every container of the project must still be up 20 seconds later without having restarted again. Otherwise the run is marked failed, and `status` and `systemctl status pg-node-auto-restart` show it.
+- **Logs to the journal** with Tehran time, including each `docker compose` command it ran: `journalctl -u pg-node-auto-restart`.
 
-It uses `docker restart` instead of `pg-node restart` for two reasons. The `pg-node` CLI downloads its libraries from GitHub every time it runs. Without `-n`, it also keeps following the logs and never exits. One difference: `docker restart` restarts the same container, so changes to `.env` or `docker-compose.yml` are not applied by this job. Run `pg-node restart` yourself for those.
+It runs `docker compose` itself instead of `pg-node restart` for two reasons. The `pg-node` CLI downloads its libraries from GitHub every time it runs. Without `-n`, it also keeps following the logs and never exits. A node container that was not created by docker compose is restarted with `docker restart`.
 
 ## Requirements
 
@@ -128,5 +137,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xmohammad1/pg-node-auto-rest
 - **بازهٔ دیگر:** با `--from 03:00 --to 05:00` بازهٔ زمانی را عوض کنید.
 - **کانتینرها:** هر کانتینری که image آن `pasarguard/node` است، با هر اسمی، پیدا می‌شود. کانتینری که خاموش است دست نمی‌خورد.
 - **آپدیت:** اگر دستور نصب را دوباره اجرا کنید، اسکریپت آپدیت می‌شود و تنظیمات قبلی می‌مانند.
-- **دستورها:** `pg-node-auto-restart status` زمان ری‌استارت بعدی را به وقت تهران نشان می‌دهد. `pg-node-auto-restart run --dry-run` فقط نشان می‌دهد چه چیزی ری‌استارت می‌شود. `pg-node-auto-restart uninstall` همه چیز را حذف می‌کند.
-- **فرق با `pg-node restart`:** تغییرات `.env` با این ری‌استارت اعمال نمی‌شود. برای آن خودتان `pg-node restart` بزنید.
+- **روش ری‌استارت:** برای هر نود همان کاری انجام می‌شود که دستی با `docker compose -f /opt/pg-node/docker-compose.yml down --remove-orphans` و بعد `up -d` می‌کنید. مسیر فایل compose از خود کانتینر خوانده می‌شود، پس نود دوم در `/opt/pg-node2` هم فایل خودش را دارد. چون کانتینر از نو ساخته می‌شود، تغییرات `.env` و `docker-compose.yml` هم اعمال می‌شود.
+- **بررسی قبل از خاموش کردن:** قبل از `down`، فایل compose و `.env` با `docker compose config` بررسی می‌شوند. اگر خطا داشته باشند، نود روشن می‌ماند و اجرا ناموفق ثبت می‌شود. اگر `up -d` شکست بخورد، ۱۰ ثانیه بعد یک بار دیگر امتحان می‌شود.
+- **دستورها:** `pg-node-auto-restart status` زمان ری‌استارت بعدی را به وقت تهران نشان می‌دهد. `pg-node-auto-restart run --dry-run` فایل compose را بررسی می‌کند و فقط دستورهایی را که اجرا خواهد شد نشان می‌دهد. `pg-node-auto-restart uninstall` همه چیز را حذف می‌کند.
